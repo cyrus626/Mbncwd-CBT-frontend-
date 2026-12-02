@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { Alert, Button } from "./ui.jsx";
+import MarkingGuideEditor, { guideFromQuestion, guideToBody } from "./MarkingGuideEditor.jsx";
 
 const typeLabel = { mcq: "Multiple choice", short: "Short answer", theory: "Theory" };
 const inputClass =
@@ -23,6 +24,7 @@ export default function EditQuestion({ question, onClose, onSaved }) {
   );
   const [accepted, setAccepted] = useState((question.accepted_answers || []).join("\n"));
   const [modelAnswer, setModelAnswer] = useState(question.model_answer || "");
+  const [guide, setGuide] = useState(() => guideFromQuestion(question));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -53,14 +55,15 @@ export default function EditQuestion({ question, onClose, onSaved }) {
     if (type === "mcq") {
       body.options = options.map((o) => ({ ...o, text: o.text.trim() }));
     } else {
-      if (type === "short") {
-        body.accepted_answers = accepted.split("\n").map((x) => x.trim()).filter(Boolean);
-        if (!body.accepted_answers.length) {
-          setError("Enter at least one accepted answer.");
-          return;
-        }
+      const list = accepted.split("\n").map((x) => x.trim()).filter(Boolean);
+      if (type === "short" && !list.length) {
+        setError("Enter at least one accepted answer.");
+        return;
       }
+      if (list.length) body.accepted_answers = list;
       if (modelAnswer.trim()) body.model_answer = modelAnswer;
+      const g = guideToBody(guide);
+      if (g) body.marking_guide = g;
     }
 
     setBusy(true);
@@ -143,13 +146,17 @@ export default function EditQuestion({ question, onClose, onSaved }) {
             </div>
           )}
 
-          {type === "short" && (
+          {type !== "mcq" && (
             <label className="block">
-              <span className="mb-1 block font-medium text-slate-700">Accepted answers (one per line)</span>
-              <textarea rows={4} value={accepted} onChange={(e) => setAccepted(e.target.value)} className={inputClass} />
-              <span className="mt-1 block text-xs text-slate-400">
-                Capital letters and extra spaces are ignored. Punctuation matters, so list variants separately (for example len and len()).
+              <span className="mb-1 block font-medium text-slate-700">
+                {type === "short" ? "Accepted answers (one per line)" : <>Other acceptable answers (one per line) <span className="font-normal text-slate-400">(optional)</span></>}
               </span>
+              <textarea rows={4} value={accepted} onChange={(e) => setAccepted(e.target.value)} className={inputClass} />
+              {type === "short" && (
+                <span className="mt-1 block text-xs text-slate-400">
+                  Capital letters and extra spaces are ignored. Punctuation matters, so list variants separately (for example len and len()).
+                </span>
+              )}
             </label>
           )}
 
@@ -159,9 +166,11 @@ export default function EditQuestion({ question, onClose, onSaved }) {
                 Model answer / marking guide <span className="font-normal text-slate-400">(optional)</span>
               </span>
               <textarea rows={4} value={modelAnswer} onChange={(e) => setModelAnswer(e.target.value)} className={inputClass} />
-              <span className="mt-1 block text-xs text-slate-400">For the marker. Participants only see it if the test shows answers after submitting.</span>
+              <span className="mt-1 block text-xs text-slate-400">For the marker and the AI grader. Participants only see it if the test shows answers after submitting.</span>
             </label>
           )}
+
+          {type !== "mcq" && <MarkingGuideEditor value={guide} onChange={setGuide} />}
 
           <label className="flex items-center gap-2">
             <span className="font-medium text-slate-700">Marks</span>

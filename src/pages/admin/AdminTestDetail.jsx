@@ -4,6 +4,7 @@ import { api, download } from "../../api.js";
 import { Alert, Badge, Button, Card, Field, fmtDate, Spinner, toIso, toLocalInput } from "../../components/ui.jsx";
 import EditQuestion from "../../components/EditQuestion.jsx";
 import Marking from "../../components/Marking.jsx";
+import MarkingGuideEditor, { blankGuide, guideToBody } from "../../components/MarkingGuideEditor.jsx";
 
 const tabs = ["Questions", "Import", "Marking", "Reports", "Results", "Settings"];
 const statusTone = { draft: "gray", published: "green", archived: "gold" };
@@ -21,6 +22,7 @@ const blankQ = () => ({
   options: [{ text: "", is_correct: true }, { text: "", is_correct: false }, { text: "", is_correct: false }, { text: "", is_correct: false }],
   accepted: "",
   model_answer: "",
+  guide: blankGuide(),
 });
 const inputClass = "w-full rounded-lg border border-slate-300 px-3 py-2 outline-none focus:border-brand-500";
 
@@ -143,14 +145,15 @@ function Questions({ testId, onChange }) {
       }
       body.options = form.options.filter((o) => o.text.trim());
     } else {
-      if (form.type === "short") {
-        body.accepted_answers = form.accepted.split("\n").map((x) => x.trim()).filter(Boolean);
-        if (!body.accepted_answers.length) {
-          setError("Enter at least one accepted answer.");
-          return;
-        }
+      const accepted = form.accepted.split("\n").map((x) => x.trim()).filter(Boolean);
+      if (form.type === "short" && !accepted.length) {
+        setError("Enter at least one accepted answer.");
+        return;
       }
+      if (accepted.length) body.accepted_answers = accepted;
       if (form.model_answer.trim()) body.model_answer = form.model_answer;
+      const guide = guideToBody(form.guide);
+      if (guide) body.marking_guide = guide;
     }
 
     try {
@@ -209,6 +212,11 @@ function Questions({ testId, onChange }) {
             {q.model_answer && (
               <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm text-slate-500"><span className="font-semibold">Model answer:</span> {q.model_answer}</p>
             )}
+            {q.marking_guide?.key_points?.length > 0 && (
+              <p className="mt-2 text-xs text-slate-500">
+                <span className="font-semibold">Key points:</span> {q.marking_guide.key_points.map((k) => `${k.label} (${k.weight})`).join(" · ")}
+              </p>
+            )}
             <p className="mt-2 text-xs text-slate-400">{q.marks} mark(s)</p>
           </Card>
         ))}
@@ -263,14 +271,27 @@ function Questions({ testId, onChange }) {
             </label>
           )}
 
+          {form.type === "theory" && (
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">
+                Other acceptable answers (one per line) <span className="font-normal text-slate-400">(optional)</span>
+              </span>
+              <textarea rows={2} value={form.accepted} onChange={(e) => setForm({ ...form, accepted: e.target.value })} className={inputClass} />
+            </label>
+          )}
+
           {form.type !== "mcq" && (
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-slate-600">
-                Model answer / marking guide <span className="font-normal text-slate-400">(optional)</span>
+                Model answer <span className="font-normal text-slate-400">(optional — needed if you want AI suggestions)</span>
               </span>
               <textarea rows={3} value={form.model_answer} onChange={(e) => setForm({ ...form, model_answer: e.target.value })} className={inputClass} />
               {form.type === "theory" && <span className="mt-1 block text-xs text-slate-400">Theory answers are marked by you in the Marking tab.</span>}
             </label>
+          )}
+
+          {form.type !== "mcq" && (
+            <MarkingGuideEditor value={form.guide} onChange={(guide) => setForm({ ...form, guide })} />
           )}
 
           <label className="flex items-center gap-2">Marks
@@ -315,7 +336,7 @@ function Import({ testId, onDone }) {
       <Button variant="ghost" className="mt-2 -ml-3" onClick={() => download("/admin/import-template", "import-template.csv").catch((e) => setError(e.message))}>
         ⬇ Download template
       </Button>
-      <input key={inputKey} type="file" accept=".csv,.xlsx" className="my-3 block text-sm text-blue-600 hover:text-blue-800 visited:text-purple-600" onChange={(e) => { setFile(e.target.files[0]); setRes(null); setErrors([]); }} />
+      <input key={inputKey} type="file" accept=".csv,.xlsx" className="my-3 block text-sm" onChange={(e) => { setFile(e.target.files[0]); setRes(null); setErrors([]); }} />
       <div className="flex gap-2">
         <Button variant="outline" disabled={!file || busy} onClick={() => run(true)}>Check file</Button>
         <Button disabled={!file || busy} onClick={() => run(false)}>Import</Button>

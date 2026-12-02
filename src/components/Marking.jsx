@@ -7,18 +7,26 @@ const typeTone = { short: "gold", theory: "green" };
 const inputClass =
   "rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100";
 
+// Answers the AI grader is useful for: theory answers without a mark, and short answers the automatic check marked down
+const wantsSuggestion = (a) => (a.needs_marking || (!a.marked_by_admin && a.marks_awarded != null && a.marks_awarded < a.max_marks));
+
 /**
  * The marking tab of a test: pick a short-answer or theory question on the left,
- * then mark everyone's answer to it on the right.
+ * then mark everyone's answer to it on the right. The optional AI grader only advises.
  */
 export default function Marking({ testId }) {
   const [questions, setQuestions] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [grader, setGrader] = useState(null); // { ok, url, detail }
   const [error, setError] = useState("");
 
   const loadOverview = () =>
     api(`/admin/tests/${testId}/marking`).then(setQuestions).catch((e) => setError(e.message));
-  useEffect(() => { loadOverview(); }, [testId]);
+  const checkGrader = () => {
+    setGrader(null);
+    api("/admin/grader/health").then(setGrader).catch(() => setGrader({ ok: false, detail: "Could not check the AI grader." }));
+  };
+  useEffect(() => { loadOverview(); checkGrader(); }, [testId]);
 
   if (!questions) return error ? <Alert>{error}</Alert> : <Spinner />;
 
@@ -37,11 +45,23 @@ export default function Marking({ testId }) {
   return (
     <div className="space-y-4">
       <Alert>{error}</Alert>
-      <p className="text-sm text-slate-600">
-        {totalPending > 0
-          ? <><b>{totalPending}</b> theory answer{totalPending > 1 ? "s" : ""} waiting for a mark. Participants see a provisional result until you finish.</>
-          : "All theory answers are marked."}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-slate-600">
+          {totalPending > 0
+            ? <><b>{totalPending}</b> theory answer{totalPending > 1 ? "s" : ""} waiting for a mark. Participants see a provisional result until you finish.</>
+            : "All theory answers are marked."}
+        </p>
+        <div className="flex items-center gap-2 text-xs">
+          {grader === null ? (
+            <Badge tone="gray">Checking AI grader…</Badge>
+          ) : grader.ok ? (
+            <Badge tone="green">AI grader connected</Badge>
+          ) : (
+            <span title={grader.detail || ""}><Badge tone="gold">AI grader not reachable</Badge></span>
+          )}
+          <button onClick={checkGrader} className="font-semibold text-brand-600 hover:underline">Check again</button>
+        </div>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-[320px_1fr]">
         <div className="space-y-2">
@@ -73,22 +93,46 @@ export default function Marking({ testId }) {
 function Answers({ question, onChanged }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [asking, setAsking] = useState(false);
   const [onlyPending, setOnlyPending] = useState(question.question_type === "theory");
   const [touched, setTouched] = useState({}); // rows saved in this visit stay visible
 
-  useEffect(() => {
+  const loadRows = () =>
     api(`/admin/questions/${question.question_id}/answers`).then(setRows).catch((e) => setError(e.message));
-  }, [question.question_id]);
+  useEffect(() => { loadRows(); }, [question.question_id]);
 
   const replace = (updated) => {
     setRows((rs) => rs.map((r) => (r.attempt_id === updated.attempt_id ? updated : r)));
     setTouched((t) => ({ ...t, [updated.attempt_id]: true }));
     onChanged();
   };
+  const replaceSuggestion = (updated) =>
+    setRows((rs) => rs.map((r) => (r.attempt_id === updated.attempt_id ? updated : r)));
+
+  const askAll = async () => {
+    setAsking(true);
+    setError("");
+    setNotice("");
+    try {
+      const r = await api(`/admin/questions/${question.question_id}/suggest`, { method: "POST" });
+      setNotice(
+        r.requested === 0
+          ? "Nothing to ask about: every answer here already has a mark."
+          : `AI suggested marks for ${r.suggested} answer${r.suggested === 1 ? "" : "s"}.${r.failed ? ` ${r.failed} could not be graded: ${r.errors.join(" ")}` : ""}`
+      );
+      await loadRows();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setAsking(false);
+    }
+  };
 
   if (!rows) return error ? <Alert>{error}</Alert> : <Spinner />;
 
   const pendingCount = rows.filter((r) => r.needs_marking).length;
+  const askable = rows.filter(wantsSuggestion).length;
   const shown = onlyPending ? rows.filter((r) => r.needs_marking || touched[r.attempt_id]) : rows;
 
   return (
@@ -104,7 +148,7 @@ function Answers({ question, onChanged }) {
         )}
         {question.model_answer && (
           <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-            <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-slate-400">Model answer / marking guide</div>
+            <div className="mb-0.5 text-xs font-semibold uppercase tracking-wide text-slate-400">Model answer</div>
             <p className="whitespace-pre-wrap text-slate-700">{question.model_answer}</p>
           </div>
         )}
@@ -116,23 +160,29 @@ function Answers({ question, onChanged }) {
         )}
       </Card>
 
-      <div className="flex gap-2">
-        <button
-          onClick={() => setOnlyPending(true)}
-          className={`rounded-full px-3 py-1 text-xs font-semibold ${onlyPending ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-        >
-          Needs marking ({pendingCount})
-        </button>
-        <button
-          onClick={() => setOnlyPending(false)}
-          className={`rounded-full px-3 py-1 text-xs font-semibold ${!onlyPending ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
-        >
-          All answers ({rows.length})
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-2">
+          <button
+            onClick={() => setOnlyPending(true)}
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${onlyPending ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+          >
+            Needs marking ({pendingCount})
+          </button>
+          <button
+            onClick={() => setOnlyPending(false)}
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${!onlyPending ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+          >
+            All answers ({rows.length})
+          </button>
+        </div>
+        <Button variant="outline" disabled={asking || askable === 0} onClick={askAll}>
+          {asking ? "Asking the AI grader…" : `Ask AI to suggest marks (${askable})`}
+        </Button>
       </div>
 
       <Alert>{error}</Alert>
-      {shown.map((a) => <AnswerRow key={a.attempt_id} a={a} onSaved={replace} />)}
+      {notice && <Alert type="ok">{notice}</Alert>}
+      {shown.map((a) => <AnswerRow key={a.attempt_id} a={a} onSaved={replace} onSuggested={replaceSuggestion} />)}
       {shown.length === 0 && (
         <Card className="text-center text-sm text-slate-500">
           {onlyPending ? "Everything for this question is marked." : "No answers yet."}
@@ -142,10 +192,44 @@ function Answers({ question, onChanged }) {
   );
 }
 
-function AnswerRow({ a, onSaved }) {
+const statusTone = { correct: "green", partial: "gold", wrong: "red", review: "gold" };
+const statusLabel = { correct: "Looks correct", partial: "Partly correct", wrong: "Looks wrong", review: "Needs your review" };
+
+function Suggestion({ s, onUse }) {
+  const rounded = Math.round(s.marks);
+  const shown = Number.isInteger(s.marks) ? s.marks : s.marks.toFixed(2);
+  return (
+    <div className={`mt-3 rounded-lg border px-3 py-2 text-sm ${s.needs_review ? "border-amber-300 bg-amber-50" : "border-brand-500/30 bg-brand-50/60"}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-brand-700">AI suggestion</span>
+        <Badge tone={statusTone[s.status] || "gray"}>{statusLabel[s.status] || s.status}</Badge>
+        <span className="font-semibold text-slate-900">{shown} / {s.max_marks}</span>
+        {s.similarity != null && <span className="text-xs text-slate-500">meaning match {Math.round(s.similarity * 100)}%</span>}
+        <button type="button" onClick={onUse} className="ml-auto rounded-md bg-brand-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-brand-700">
+          Use {rounded}{rounded !== s.marks ? " (rounded)" : ""}
+        </button>
+      </div>
+      {(s.matched.length > 0 || s.missing.length > 0) && (
+        <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+          {s.matched.map((m) => <span key={`m-${m}`} className="rounded-full bg-brand-100 px-2 py-0.5 text-brand-800">✓ {m}</span>)}
+          {s.missing.map((m) => <span key={`x-${m}`} className="rounded-full bg-red-100 px-2 py-0.5 text-red-700">✗ {m}</span>)}
+        </div>
+      )}
+      {s.reasons.length > 0 && (
+        <ul className="mt-2 list-disc pl-5 text-xs text-slate-600">
+          {s.reasons.map((r, i) => <li key={i}>{r}</li>)}
+        </ul>
+      )}
+      <p className="mt-2 text-xs text-slate-400">Only a suggestion. Nothing changes for the participant until you save a mark.</p>
+    </div>
+  );
+}
+
+function AnswerRow({ a, onSaved, onSuggested }) {
   const [marks, setMarks] = useState(a.marks_awarded ?? "");
   const [feedback, setFeedback] = useState(a.feedback || "");
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(!a.needs_marking);
 
@@ -168,6 +252,25 @@ function AnswerRow({ a, onSaved }) {
     }
   };
 
+  const ask = async () => {
+    setAsking(true);
+    setError("");
+    try {
+      onSuggested(await api(`/admin/answers/${a.attempt_id}/${a.question_id}/suggest`, { method: "POST" }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const useSuggestion = () => {
+    const s = a.ai_suggestion;
+    setMarks(Math.min(Math.round(s.marks), a.max_marks));
+    if (!feedback.trim() && s.missing.length) setFeedback(`Missing: ${s.missing.join(", ")}`); // you can edit this before saving
+    setSaved(false);
+  };
+
   const edit = (setter) => (e) => {
     setSaved(false);
     setter(e.target.value);
@@ -180,12 +283,21 @@ function AnswerRow({ a, onSaved }) {
           <span className="font-semibold text-slate-900">{a.participant_name}</span>
           <span className="ml-2 text-xs text-slate-400">{a.participant_email}</span>
         </div>
-        {!a.marked_by_admin && a.marks_awarded != null && !a.needs_marking && (
-          <Badge tone="gray">Automatic mark: {a.marks_awarded} / {a.max_marks}</Badge>
-        )}
+        <div className="flex items-center gap-2">
+          {!a.marked_by_admin && a.marks_awarded != null && !a.needs_marking && (
+            <Badge tone="gray">Automatic mark: {a.marks_awarded} / {a.max_marks}</Badge>
+          )}
+          {wantsSuggestion(a) && (
+            <button type="button" onClick={ask} disabled={asking} className="text-xs font-semibold text-brand-600 hover:underline disabled:opacity-50">
+              {asking ? "Asking…" : a.ai_suggestion ? "Ask AI again" : "Ask AI"}
+            </button>
+          )}
+        </div>
       </div>
 
       <p className="whitespace-pre-wrap rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">{a.text_answer}</p>
+
+      {a.ai_suggestion && <Suggestion s={a.ai_suggestion} onUse={useSuggestion} />}
 
       <div className="mt-3 grid gap-3 md:grid-cols-[auto_1fr_auto] md:items-end">
         <div>
